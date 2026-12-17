@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -66,7 +67,7 @@ extern "C" {
 
 dwStatus _dwSensorPlugin_createHandle(dwSensorPluginSensorHandle_t* sensor,
                                       dwSensorPluginProperties*,
-                                      char const*,
+                                      char const* params,
                                       dwContextHandle_t ctx)
 {
     if (!sensor)
@@ -74,7 +75,15 @@ dwStatus _dwSensorPlugin_createHandle(dwSensorPluginSensorHandle_t* sensor,
         return DW_INVALID_ARGUMENT;
     }
 
-    auto sensorContext = std::unique_ptr<dw::plugin::lidar::SOSLABLidar>(new dw::plugin::lidar::SOSLABLidar(ctx));
+    // "model" selects the SDK sensor (mlx, mla, mlu, slu); default mlx.
+    std::string model;
+    dw::plugin::lidar::SOSLABLidar::getParameter(model, "model", params);
+
+    auto sensorContext = std::unique_ptr<dw::plugin::lidar::SOSLABLidar>(new dw::plugin::lidar::SOSLABLidar(ctx, model));
+    if (!sensorContext->isValid() || !sensorContext->configureHeads(params))
+    {
+        return DW_INVALID_ARGUMENT;
+    }
     dw::plugin::lidar::SOSLABLidar::g_sensorContext.push_back(move(sensorContext));
     *sensor = static_cast<dwSensorPluginSensorHandle_t>(dw::plugin::lidar::SOSLABLidar::g_sensorContext.back().get());
 

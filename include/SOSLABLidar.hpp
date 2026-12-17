@@ -25,12 +25,9 @@
 #ifndef SOSLABLidar_HPP
 #define SOSLABLidar_HPP
 
-#include <netinet/in.h>
-
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <queue>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -43,6 +40,15 @@
 
 #include "BufferPool.hpp"
 #include "SOSLABLidar_Properties.hpp"
+#include "SOSLABSocket.hpp"
+
+namespace soslab
+{
+class Sensor;
+class FrameData;
+template <typename T>
+class RingBuffer;
+}
 
 namespace dw
 {
@@ -54,12 +60,13 @@ namespace lidar
 class SOSLABLidar
 {
 public:
-    //Data members
     static std::vector<std::unique_ptr<SOSLABLidar>> g_sensorContext;
 
-    //Member functions
-    //Constructors
-    explicit SOSLABLidar(dwContextHandle_t ctx);
+    SOSLABLidar(dwContextHandle_t ctx, const std::string& model);
+
+    bool isValid() const { return m_sensor != nullptr; }
+  
+    bool configureHeads(const char* params);
     ~SOSLABLidar() = default;
 
     //Common Sensor Plugin Functions
@@ -77,91 +84,74 @@ public:
     dwStatus returnRawData(uint8_t const* data);
     dwStatus pushData(size_t* lenPushed, uint8_t const* data, size_t const size);
 
-    //Lidar Specific Plugin Functions
     dwStatus parseDataBuffer(dwLidarDecodedPacket* output, const uint64_t hostTimestamp);
     dwStatus getConstants(_dwSensorLidarDecoder_constants* constants);
 
-    //Member Functions
-    /**
-         * Get type of lidar sensor.
-         *
-         * @return false if virtual snesor used for replay.
-         *         true if live sensor stream used.
-         */
     bool isVirtualSensor();
 
-    /**
-         * Get copy of file descriptor used for socket connection.
-         *
-         * @return uint32_t File descriptor value.
-         */
-    int32_t& getFileDescriptor();
+    dwStatus closeConnection();
 
-    /**
-         * Closes file descriptor used for socket connection.
-         *
-         * @return dwStatus DW_SUCCESS Successfully closed file descriptor.
-         *                  DW_FAILURE Failed to close file descriptor.
-         */
-    dwStatus closeFileDescriptor();
-
-    /**
-         * Get parameters provided via command line.
-         *
-         * @param[out] string Reference to string to be populated with parameter value requested.
-         * @param[in]  string Name of paramters to be searched for.
-         * @param[in]  char*  Pointer to char array holding paramters values provided via command line.
-         *
-         * @return dwStatus DW_SUCCESS Successfully retrieved parameter value.
-         *                  DW_FAILURE Failed to retrieve parameter value.
-         */
-    dwStatus getParameter(std::string& val, const std::string& param, const char* params);
+    static dwStatus getParameter(std::string& val, const std::string& param, const char* params);
 
 private:
-    //Framework
     dwContextHandle_t m_ctx;
     dwSALHandle_t m_sal = nullptr;
 
-    //Socket connection
     bool m_isVirtual = true;
-    int32_t m_fd     = -1;
+    SOSLABSocket m_socket;            // TCP command + UDP data. TCP stays open while running
     std::string m_ip;
     uint16_t m_port = 0;
-    struct sockaddr_in m_socketAddress;
+    std::string m_pcIp = "0.0.0.0";
+    uint16_t m_pcPort = 0;
+    uint32_t m_udpTimeouts = 0;
+    bool m_firstPacket     = true;
 
-    //Raw data assembly
-    dwTime_t m_currScanTimestamp;
-    uint32_t m_lastPacketSize;
-    bool m_scanComplete = false;
+    std::shared_ptr<soslab::Sensor> m_sensor;
+    std::shared_ptr<soslab::RingBuffer<std::shared_ptr<soslab::FrameData>>> m_frameBuffer;
+    std::string m_tcpRxBuffer;
+    bool m_tcpLost = false;
+
     dw::plugins::common::BufferPool<rawPacket> m_dataBuffer{BUFFER_SIZE};
-
-    //Decoding
     std::unordered_map<uint8_t*, rawPacket*> m_map;
-    std::queue<rawPacket> m_packetQueue;
-    LidarPacket m_lidarOutput;
 
-    //Decoder Constants
     _dwSensorLidarDecoder_constants m_constants = {};
 
-    //Other
+    struct Head
+    {
+        int id;
+        float transform[12];
+        std::shared_ptr<soslab::FrameData> frame;
+    };
+    std::vector<Head> m_heads;
+    uint32_t m_unknownHeadIds = 0;
+    int m_singleHeadId        = -1;
+
+    void writeFrames(dwLidarDecodedPacket* output, const uint64_t hostTimestamp,
+                     const soslab::FrameData* const* frames, const float* const* transforms, size_t count);
+
     bool m_init     = false;
     int m_frequency = 20;
+    float m_intensity_scale = 0.0f;
 
-    /**
-         * Check if running packet collection is enough to assemble a full scan
-         *
-         * @return bool true  Received data worth a full scan.
-         *              false Not enough data received.
-         */
-    bool isScanComplete();
 
-    /**
-         * Setup and connect socket to provided address.
-         *
-         * @return dwStatus DW_SUCCESS Successfully setup socket connection.
-         *                  DW_FAILURE Failed to setup socket connection.
-         */
     dwStatus establishConnection();
+
+    enum class AckResult
+    {
+        Ok,
+        Rejected,
+        Timeout,
+        ConnectionLost,
+    };
+
+    
+    bool sendStreamCommand(bool run);
+
+    AckResult readAngleTable(int timeoutMs);
+
+    AckResult waitForStreamAck(int timeoutMs);
+
+    int receiveTcpMessages(std::vector<std::string>& messages, int timeoutMs);
 };
 
 } // namespace lidar
